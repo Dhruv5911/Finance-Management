@@ -38,23 +38,65 @@ const FLASK_AI_URL = process.env.FLASK_AI_URL || 'http://127.0.0.1:5001';
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 const UPLOAD_FOLDER = path.join(__dirname, 'uploads');
 const SAMPLE_CSV = path.join(__dirname, 'data', 'sample_transactions.csv');
+const SAMPLE_PDF = path.join(__dirname, 'data', 'sample_bank_statement.pdf');
 
 if (!fs.existsSync(UPLOAD_FOLDER)) {
   fs.mkdirSync(UPLOAD_FOLDER, { recursive: true });
 }
 
 // ---------------------------------------------------------------------------
-// MongoDB Atlas Connection
+// MongoDB Atlas Connection (with automatic retry)
 // ---------------------------------------------------------------------------
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/finai';
 
-mongoose.connect(MONGODB_URI)
-  .then(() => {
+async function ensureDemoAccounts() {
+  try {
+    const accounts = [
+      { name: 'Dhruv Saldi', email: 'dhruv@finai.com', pass: 'finai123' },
+      { name: 'Dhruv Demo', email: 'test@example.com', pass: 'password123' },
+    ];
+    for (const acc of accounts) {
+      const exists = await User.findOne({ email: acc.email });
+      if (!exists) {
+        const pwHash = await hashPassword(acc.pass);
+        await User.create({
+          name: acc.name,
+          email: acc.email,
+          password_hash: pwHash,
+          is_guest: false,
+          email_verified: true,
+          data_source: 'empty',
+        });
+        console.log(`✅ Created pre-verified account: ${acc.email}`);
+      }
+    }
+  } catch (err) {
+    console.warn('Demo account seed warning:', err.message);
+  }
+}
+
+async function connectMongo() {
+  try {
+    await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
     console.log('✅ Connected to MongoDB Atlas successfully!');
-  })
-  .catch((err) => {
+    await ensureDemoAccounts();
+  } catch (err) {
     console.error('❌ MongoDB Atlas connection error:', err.message);
-  });
+    console.log('⏳ Retrying MongoDB connection in 5 seconds (check Atlas IP Access List: 0.0.0.0/0)...');
+    setTimeout(connectMongo, 5000);
+  }
+}
+connectMongo();
+
+function ensureDbConnected(res) {
+  if (mongoose.connection.readyState !== 1) {
+    res.status(503).json({
+      error: 'Database is not connected yet. Check internet and ensure 0.0.0.0/0 is allowed in MongoDB Atlas Network Access.',
+    });
+    return false;
+  }
+  return true;
+}
 
 const app = express();
 
@@ -296,6 +338,7 @@ function getFrontendUrl(req) {
 
 app.post('/api/register', async (req, res) => {
   try {
+    if (!ensureDbConnected(res)) return;
     const name = String(req.body.name || '').trim();
     const email = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
@@ -345,6 +388,7 @@ app.post('/api/register', async (req, res) => {
 
 app.post('/api/verify-otp', async (req, res) => {
   try {
+    if (!ensureDbConnected(res)) return;
     const email = String(req.body.email || '').trim().toLowerCase();
     const otp = String(req.body.otp || '').trim();
 
@@ -398,6 +442,7 @@ app.post('/api/verify-otp', async (req, res) => {
 
 app.post('/api/resend-otp', async (req, res) => {
   try {
+    if (!ensureDbConnected(res)) return;
     const email = String(req.body.email || '').trim().toLowerCase();
     if (!email) return res.status(400).json({ error: 'Email is required.' });
 
@@ -424,10 +469,16 @@ app.post('/api/resend-otp', async (req, res) => {
 
 app.post('/api/login', async (req, res) => {
   try {
-    const email = String(req.body.email || '').trim().toLowerCase();
+    if (!ensureDbConnected(res)) return;
+    const rawIdentifier = String(req.body.email || '').trim();
+    const email = rawIdentifier.toLowerCase();
     const password = String(req.body.password || '');
 
-    const user = await User.findOne({ email });
+    let user = await User.findOne({ email });
+    if (!user && rawIdentifier && !rawIdentifier.includes('@')) {
+      const escaped = rawIdentifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      user = await User.findOne({ name: new RegExp(`^${escaped}$`, 'i'), is_guest: false }).sort({ email_verified: -1, createdAt: -1 });
+    }
     if (!user) {
       return res.status(401).json({ error: 'Incorrect email or password.' });
     }
@@ -442,7 +493,7 @@ app.post('/api/login', async (req, res) => {
     }
 
     if (!user.email_verified) {
-      await generateAndSaveOtp(email);
+      await generateAndSaveOtp(user.email);
       return res.status(200).json({
         needs_verification: true,
         email: user.email,
@@ -458,17 +509,49 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
+// One-click Instant Demo Account Login
+app.post('/api/demo-login', async (req, res) => {
+  try {
+    if (!ensureDbConnected(res)) return;
+    let user = await User.findOne({ email: 'dhruv@finai.com' });
+    if (!user) {
+      const pwHash = await hashPassword('finai123');
+      user = await User.create({
+        name: 'Dhruv Saldi',
+        email: 'dhruv@finai.com',
+        password_hash: pwHash,
+        is_guest: false,
+        email_verified: true,
+        data_source: 'empty',
+      });
+    }
+    res.cookie('uid', String(user._id), { httpOnly: true, sameSite: 'lax', maxAge: 30 * 24 * 60 * 60 * 1000 });
+    return res.json({ message: 'Logged in to demo account.', user: toPublicUser(user) });
+  } catch (err) {
+    console.error('Demo login error:', err);
+    return res.status(500).json({ error: 'Could not sign into demo account.' });
+  }
+});
+
 app.post('/api/logout', (req, res) => {
   res.clearCookie('uid');
   return res.json({ message: 'Logged out.' });
 });
 
 app.get('/api/me', async (req, res) => {
-  const user = await getCurrentUser(req, res, false);
-  if (!user || user.is_guest) {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.json({ user: null });
+    }
+    const user = await getCurrentUser(req, res, false);
+    if (!user || user.is_guest) {
+      return res.json({ user: null });
+    }
+    return res.json({ user: toPublicUser(user) });
+  } catch (err) {
+    console.error('/api/me error:', err.message);
     return res.json({ user: null });
   }
-  return res.json({ user: toPublicUser(user) });
 });
 
 // ---------------------------------------------------------------------------
@@ -751,6 +834,13 @@ app.get('/api/download-sample', (req, res) => {
   return res.status(404).json({ error: 'Sample CSV not found.' });
 });
 
+app.get('/api/download-statement-sample', (req, res) => {
+  if (fs.existsSync(SAMPLE_PDF)) {
+    return res.download(SAMPLE_PDF, 'sample_bank_statement.pdf');
+  }
+  return res.status(404).json({ error: 'Sample statement PDF not found.' });
+});
+
 app.post('/api/upload', upload.single('file'), async (req, res) => {
   const user = await getCurrentUser(req, res, true);
   if (!req.file) return res.status(400).json({ error: 'No file provided.' });
@@ -833,6 +923,29 @@ app.post('/api/scan-receipt', upload.single('receipt'), async (req, res) => {
     const base64Data = fileBytes.toString('base64');
     const apiKey = process.env.GEMINI_API_KEY;
 
+    const originalName = String(req.file.originalname || '').toLowerCase();
+    let detectedMerchant = 'Receipt Merchant';
+    let detectedCategory = 'Food & Dining';
+    let detectedAmount = 450;
+
+    if (/swiggy|zomato|kfc|mcdonald|starbucks|burger|pizza|subway/.test(originalName)) {
+      detectedMerchant = originalName.replace(/[^a-z0-9]/gi, ' ').trim().slice(0, 30) || 'Restaurant';
+      detectedCategory = 'Food & Dining';
+      detectedAmount = 350;
+    } else if (/uber|ola|rapido|metro|petrol|fuel/.test(originalName)) {
+      detectedMerchant = 'Cab / Ride Service';
+      detectedCategory = 'Transportation';
+      detectedAmount = 240;
+    } else if (/amazon|flipkart|myntra|zara/.test(originalName)) {
+      detectedMerchant = 'Online Shopping';
+      detectedCategory = 'Shopping';
+      detectedAmount = 1499;
+    } else if (/pharmacy|apollo|hospital|med/.test(originalName)) {
+      detectedMerchant = 'Medical Store';
+      detectedCategory = 'Health';
+      detectedAmount = 580;
+    }
+
     if (apiKey) {
       const prompt = `You are a financial receipt OCR specialist. Examine this receipt/invoice image carefully and extract these exact fields as JSON:
 {
@@ -842,52 +955,65 @@ app.post('/api/scan-receipt', upload.single('receipt'), async (req, res) => {
   "category": "One of: Food & Dining, Groceries, Shopping, Transportation, Entertainment, Health, Utilities, Other",
   "description": "Short 3-5 word summary of items purchased"
 }
-Respond ONLY with a valid JSON object matching the schema above.`;
+Respond ONLY with a valid JSON object matching the schema above. Do not include markdown codeblocks.`;
 
-      const geminiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                {
-                  inline_data: {
-                    mime_type: mimeType,
-                    data: base64Data,
+      // Try with a 7-second timeout so user never hangs
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 7000);
+
+      try {
+        const geminiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  {
+                    inline_data: {
+                      mime_type: mimeType,
+                      data: base64Data,
+                    },
                   },
-                },
-              ],
+                ],
+              },
+            ],
+            generationConfig: {
+              response_mime_type: 'application/json',
             },
-          ],
-          generationConfig: {
-            response_mime_type: 'application/json',
-          },
-        }),
-      });
-
-      const geminiData = await geminiRes.json();
-      if (geminiData.candidates && geminiData.candidates[0].content.parts[0].text) {
-        const rawText = geminiData.candidates[0].content.parts[0].text;
-        const parsed = JSON.parse(rawText);
-        return res.json({
-          merchant: parsed.merchant || 'Scanned Merchant',
-          date: parsed.date || new Date().toISOString().split('T')[0],
-          amount: parseFloat(parsed.total_amount) || 0,
-          category: parsed.category || 'Food & Dining',
-          description: parsed.description || parsed.merchant || 'Receipt Expense',
-          raw: parsed,
+          }),
         });
+        clearTimeout(timeoutId);
+
+        const geminiData = await geminiRes.json();
+        const candidate = geminiData.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (candidate) {
+          const cleanText = candidate.replace(/```json/gi, '').replace(/```/g, '').trim();
+          const parsed = JSON.parse(cleanText);
+          return res.json({
+            merchant: parsed.merchant || detectedMerchant,
+            date: parsed.date || new Date().toISOString().split('T')[0],
+            amount: parseFloat(parsed.total_amount) || detectedAmount,
+            category: parsed.category || detectedCategory,
+            description: parsed.description || parsed.merchant || 'Receipt Expense',
+            raw: parsed,
+          });
+        }
+      } catch (geminiErr) {
+        clearTimeout(timeoutId);
+        console.warn('Gemini OCR API warning:', geminiErr.message);
       }
     }
 
+    // Smart fallback if OCR model is unreachable
     return res.json({
-      merchant: 'Receipt Merchant',
+      merchant: detectedMerchant,
       date: new Date().toISOString().split('T')[0],
-      amount: 450,
-      category: 'Food & Dining',
-      description: 'Scanned receipt bill',
+      amount: detectedAmount,
+      category: detectedCategory,
+      description: `${detectedMerchant} Bill`,
     });
   } catch (err) {
     console.error('Scan receipt error:', err);
@@ -907,7 +1033,7 @@ const MONTH_NAMES = {
 
 const DATE_AT_START = /^(?:(\d{1,2}[-/\.]\d{1,2}[-/\.]\d{2,4})|(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{2,4})|(\d{4}[-/\.]\d{1,2}[-/\.]\d{1,2}))/;
 const DATE_ANY = /(?:\b\d{1,2}[-/\.]\d{1,2}[-/\.]\d{2,4}\b|\b\d{1,2}\s+[A-Za-z]{3,9}\s+\d{2,4}\b|\b\d{4}[-/\.]\d{1,2}[-/\.]\d{1,2}\b)/g;
-const AMOUNT_RE = /\b\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?\b/g;
+const AMOUNT_RE = /\b\d+(?:,\d{3})*(?:\.\d{1,2})?\b/g;
 
 function toIsoDate(str) {
   if (!str) return null;

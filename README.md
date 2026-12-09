@@ -143,7 +143,7 @@ Then visit **http://127.0.0.1:5000** in your browser.
 - Based on my spending, how can I build an emergency fund? *(combined: tools + RAG)*
 - Who is the president of France? *(out-of-domain — should politely decline)*
 
-## Limitations
+
 
 - Educational prototype: uses fictional sample data, no real bank integration, no transaction execution.
 - No guaranteed investment returns or personalized licensed financial advice.

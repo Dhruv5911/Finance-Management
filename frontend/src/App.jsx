@@ -68,13 +68,21 @@ export default function App() {
     setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 3500)
   }, [])
 
+  const authHeaders = () => {
+    try {
+      const token = localStorage.getItem('finai_token')
+      return token ? { Authorization: `Bearer ${token}` } : {}
+    } catch { return {} }
+  }
+
   const refreshData = useCallback(async () => {
     try {
+      const headers = authHeaders()
       const [sumRes, txnRes, catRes, monthRes] = await Promise.all([
-        fetch('/api/summary'),
-        fetch('/api/transactions'),
-        fetch('/api/categories'),
-        fetch('/api/monthly-summary'),
+        fetch('/api/summary', { headers, credentials: 'include' }),
+        fetch('/api/transactions', { headers, credentials: 'include' }),
+        fetch('/api/categories', { headers, credentials: 'include' }),
+        fetch('/api/monthly-summary', { headers, credentials: 'include' }),
       ])
       if (sumRes.ok) { const d = await sumRes.json(); setSummary(d); setDataSource(d.source || 'empty') }
       if (txnRes.ok) { const d = await txnRes.json(); setTransactions(d.transactions || []) }
@@ -97,8 +105,12 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const isGoogleLogin = params.get('login') === 'google'
+    const oauthError = params.get('error')
+    if (oauthError) {
+      setScreen('auth')
+    }
 
-    fetch('/api/me', { credentials: 'include' })
+    fetch('/api/me', { headers: authHeaders(), credentials: 'include' })
       .then(r => r.ok ? r.json() : null)
       .then(d => {
         if (d?.user) {

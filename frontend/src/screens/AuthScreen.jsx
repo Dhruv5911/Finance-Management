@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { Mail, Lock, Eye, EyeOff, User, ArrowLeft, ShieldCheck, KeyRound } from 'lucide-react'
+import { Mail, Lock, Eye, EyeOff, User, ArrowLeft, ShieldCheck, KeyRound, Zap } from 'lucide-react'
 import { useApp } from '../App'
 import '../auth.css'
 import AuthVisual from './AuthVisual'
@@ -73,7 +73,7 @@ export default function AuthScreen() {
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setError(data.error || 'Something went wrong. Please try again.')
+        setError(data.error || 'Backend server error. Make sure node server.js is running on port 5000.')
         return
       }
 
@@ -193,8 +193,32 @@ export default function AuthScreen() {
     }
   }
 
+  const handleDemoLogin = async () => {
+    setError('')
+    setLoading(true)
+    try {
+      const res = await fetch('/api/demo-login', { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(data.error || 'Demo login failed. Check backend and MongoDB Atlas connection.')
+        return
+      }
+      setUser(data.user)
+      if (data.user?.token) {
+        localStorage.setItem('finai_token', data.user.token)
+      }
+      addToast(`Welcome back, ${data.user.name}!`, 'success')
+      setScreen('app')
+    } catch {
+      setError('Cannot reach the server. Is the backend running?')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const handleGuest = async () => {
     try { await fetch('/api/logout', { method: 'POST' }) } catch {}
+    localStorage.removeItem('finai_token')
     setUser(null)
     setScreen('app')
   }
@@ -286,6 +310,27 @@ export default function AuthScreen() {
           ) : (
             /* ---------- Standard Login / Sign-up Step ---------- */
             <>
+              <div className="au-mode-tabs" role="tablist" aria-label="Authentication mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!signup}
+                  className={`au-mode-tab ${!signup ? 'active' : ''}`}
+                  onClick={() => { setMode('login'); setError('') }}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={signup}
+                  className={`au-mode-tab ${signup ? 'active' : ''}`}
+                  onClick={() => { setMode('signup'); setError('') }}
+                >
+                  Sign Up (New Account)
+                </button>
+              </div>
+
               <div className="au-title-block">
                 <h1>{signup ? 'Create account' : 'Welcome back'}</h1>
                 <p className="au-sub">{signup ? 'Start managing your personal finances with a secure workspace.' : 'Sign in to continue to your finance dashboard.'}</p>
@@ -321,10 +366,16 @@ export default function AuthScreen() {
                   </label>
                 )}
                 <label className="au-field">
-                  <span>Email</span>
+                  <span>{signup ? 'Email' : 'Email or Name'}</span>
                   <div className="au-input">
                     <Mail size={16} />
-                    <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" />
+                    <input
+                      type={signup ? 'email' : 'text'}
+                      value={email}
+                      onChange={e => setEmail(e.target.value)}
+                      placeholder={signup ? 'you@example.com' : 'dhruv@finai.com or Dhruv Saldi'}
+                      autoComplete="email"
+                    />
                   </div>
                 </label>
                 <label className="au-field">
@@ -343,8 +394,26 @@ export default function AuthScreen() {
                 </button>
               </form>
 
-              <div className="au-or"><span>Other options</span></div>
-              <button className="au-guest" onClick={handleGuest}>Continue as Guest (No Login)</button>
+              <div className="au-or"><span>Quick access</span></div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <button
+                  type="button"
+                  className="au-guest"
+                  onClick={handleDemoLogin}
+                  disabled={loading}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontWeight: 600, fontSize: 13, padding: '12px 10px' }}
+                >
+                  <Zap size={14} /> Instant Demo
+                </button>
+                <button
+                  type="button"
+                  className="au-guest"
+                  onClick={handleGuest}
+                  style={{ fontSize: 13, padding: '12px 10px' }}
+                >
+                  Guest Mode
+                </button>
+              </div>
 
               <p className="au-switch">
                 {signup ? 'Already have an account?' : "Don't have an account?"}{' '}

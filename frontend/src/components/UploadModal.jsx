@@ -168,9 +168,21 @@ export default function UploadModal({ onClose }) {
               </div>
             </>
           ) : (
-            <div style={{ marginTop: 14, fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              💡 <strong>Smart Extraction:</strong> FinAI parses date, debit/credit amounts, and bank transaction narration, and auto-categorizes them into Food, Shopping, Transport, Salary, etc.
-            </div>
+            <>
+              <div style={{ display: 'flex', gap: 12, marginTop: 14 }}>
+                <a
+                  href="/api/download-statement-sample"
+                  download="sample_bank_statement.pdf"
+                  className="btn-ghost"
+                  style={{ flex: 1, textAlign: 'center', textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '10px 14px' }}
+                >
+                  📥 Download Sample Statement (PDF)
+                </a>
+              </div>
+              <div style={{ marginTop: 14, fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                💡 <strong>Smart Extraction:</strong> FinAI parses dates, debit/credit amounts, and bank transaction narration, and auto-categorizes them into Food & Dining, Shopping, Utilities, Salary, and Rent.
+              </div>
+            </>
           )}
         </div>
       </div>
